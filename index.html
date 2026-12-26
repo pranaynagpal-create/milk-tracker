@@ -17,11 +17,11 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{margin:0;font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;
     background:var(--bg);color:var(--ink);padding-bottom:40px}
-  header{background:var(--teal);color:#fff;padding:16px 16px calc(12px + env(safe-area-inset-top));
-    position:sticky;top:0;z-index:5}
+  .topbar{background:var(--teal);position:sticky;top:0;z-index:5}
+  header{color:#fff;padding:calc(16px + env(safe-area-inset-top)) 16px 12px}
   header h1{margin:0;font-size:1.2rem;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
   header .sub{opacity:.85;font-size:.78rem;margin-top:2px}
-  nav.tabs{display:flex;background:var(--teal);position:sticky;top:64px;z-index:4;padding:0 8px 8px}
+  nav.tabs{display:flex;padding:0 8px 8px}
   nav.tabs button{flex:1;background:rgba(255,255,255,.12);color:#fff;border:none;padding:9px;
     margin:0 4px;border-radius:10px;font-size:.85rem;font-weight:600;cursor:pointer}
   nav.tabs button.active{background:#fff;color:var(--teal)}
@@ -82,9 +82,18 @@
   .breakdown .brk:first-child{border-top:none}
   .breakdown .brk.total{font-weight:700;color:var(--teal);font-size:1.05rem}
   .breakdown .brk.sub{color:var(--muted);font-size:.76rem;border-top:none;padding-top:2px}
+  .histline .up{color:var(--amber);font-weight:600}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));
+    width:calc(100% - 28px);max-width:532px;background:#111827;color:#fff;border-radius:12px;padding:10px 10px 10px 14px;
+    display:none;align-items:center;justify-content:space-between;gap:10px;font-size:.88rem;z-index:10;
+    box-shadow:0 6px 20px rgba(0,0,0,.25)}
+  .toast.show{display:flex}
+  .toast button{background:#fff;color:var(--teal);border:none;border-radius:9px;padding:8px 14px;font-weight:700;
+    font-size:.88rem;cursor:pointer;flex-shrink:0}
 </style>
 </head>
 <body>
+<div class="topbar">
 <header>
   <h1>🥛 Doodh Hisaab</h1>
   <div class="sub">Track your daily milk — cow &amp; buffalo</div>
@@ -94,6 +103,7 @@
   <button data-tab="ledger">Ledger</button>
   <button data-tab="prices">Prices</button>
 </nav>
+</div>
 
 <main>
   <!-- ============ TRACK ============ -->
@@ -124,7 +134,7 @@
           <input id="rate" type="number" inputmode="decimal" step="1" min="0" placeholder="auto">
         </div>
       </div>
-      <div class="hint">Rate auto-fills from the current price (Prices tab). Edit here only for a one-off.</div>
+      <div class="hint">Rate auto-fills from the price in force on the chosen date (Prices tab). Edit here only for a one-off.</div>
       <div class="quick">
         <button data-q="0.5">+0.5L</button><button data-q="1">+1L</button>
         <button data-q="1.5">+1.5L</button><button data-q="2">+2L</button>
@@ -201,7 +211,7 @@
         <label for="rate-date">Effective from</label><input id="rate-date" type="date">
       </div></div>
       <button class="btn" id="save-rate">Save price change</button>
-      <div class="hint" style="margin-top:8px">Saving logs the new price with its date. Old deliveries keep the price they were billed at.</div>
+      <div class="hint" style="margin-top:8px">The new price applies from its "Effective from" date. Deliveries already saved keep the price they were billed at.</div>
     </div>
     <div class="panel">
       <h2>Price history</h2>
@@ -210,14 +220,22 @@
   </section>
 </main>
 
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <span id="toast-msg"></span><button id="toast-undo">Undo</button>
+</div>
+
 <script>
 (function(){
   "use strict";
-  var KEY="milk_entries_v1", RATEKEY="milk_rates_v1", RHKEY="milk_rate_history_v1";
+  var KEY="milk_entries_v1", RATEKEY="milk_rates_v1", RHKEY="milk_rate_history_v1", DELKEY="milk_deleted_v1";
   var selectedType="cow", tab="track";
+  var lastToday=todayISO();          // the day the screen was last brought up to date
   var view = thisMonth();
-  var rangeFrom=null, rangeTo=null;
+  var rangeFrom=null, rangeTo=null, activePreset=null;
+  var rateTouched=false;             // true once the rate field has been typed in for a one-off
+  var lastDeleted=null, toastTimer=null;
   var MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
+  var ISO_RE=/^\d{4}-\d{2}-\d{2}$/;
 
   function thisMonth(){ var d=new Date(); return {y:d.getFullYear(), m:d.getMonth()}; }
   function pad(n){ return (n<10?"0":"")+n; }
@@ -226,15 +244,69 @@
   function uid(){ return String(Date.now())+Math.floor(Math.random()*100000); }
   function addDaysISO(iso, delta){ var p=iso.split("-"); var d=new Date(+p[0],+p[1]-1,+p[2]); d.setDate(d.getDate()+delta); return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate()); }
   function daysBetween(a,b){ var pa=a.split("-"),pb=b.split("-"); return Math.round((new Date(+pb[0],+pb[1]-1,+pb[2])-new Date(+pa[0],+pa[1]-1,+pa[2]))/86400000)+1; }
+  function esc(s){ return String(s).replace(/[&<>"']/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+  function validDate(s){
+    if(typeof s!=="string" || !ISO_RE.test(s)) return false;
+    var p=s.split("-"), d=new Date(+p[0],+p[1]-1,+p[2]);
+    return d.getFullYear()===+p[0] && d.getMonth()===+p[1]-1 && d.getDate()===+p[2];
+  }
+  function numOrNaN(v){ return (typeof v==="number" || (typeof v==="string" && v.trim()!=="")) ? Number(v) : NaN; }
+  function validId(v){ return (typeof v==="string" && v!=="") || typeof v==="number"; }
 
-  function load(){ try{ return JSON.parse(localStorage.getItem(KEY))||[]; }catch(e){ return []; } }
+  // Anything read from storage or from an imported file goes through these, so one bad record cannot break the screen.
+  function cleanEntry(e){
+    if(!e || typeof e!=="object" || !validId(e.id) || !validDate(e.date)) return null;
+    if(e.type!=="cow" && e.type!=="buffalo") return null;
+    var q=numOrNaN(e.qty), r=numOrNaN(e.rate);
+    if(!isFinite(q) || q<=0) return null;
+    if(!isFinite(r) || r<0) r=0;
+    return {id:String(e.id), date:e.date, type:e.type, qty:round(q), rate:round(r)};
+  }
+  function cleanRate(h){
+    if(!h || typeof h!=="object" || !validId(h.id) || !validDate(h.date)) return null;
+    if(h.type!=="cow" && h.type!=="buffalo") return null;
+    var r=numOrNaN(h.rate);
+    if(!isFinite(r) || r<0) return null;
+    return {id:String(h.id), date:h.date, type:h.type, rate:round(r)};
+  }
+  function cleanList(v, fn){ var out=[]; if(Array.isArray(v)) v.forEach(function(x){ var c=fn(x); if(c) out.push(c); }); return out; }
+  function readJSON(key){ try{ return JSON.parse(localStorage.getItem(key)); }catch(e){ return null; } }
+
+  function load(){ return cleanList(readJSON(KEY), cleanEntry); }
   function save(v){ localStorage.setItem(KEY, JSON.stringify(v)); }
-  function loadRates(){ try{ return JSON.parse(localStorage.getItem(RATEKEY))||{cow:"",buffalo:""}; }catch(e){ return {cow:"",buffalo:""}; } }
+  function loadRates(){
+    var r=readJSON(RATEKEY)||{}, out={cow:"",buffalo:""};
+    ["cow","buffalo"].forEach(function(t){ var n=numOrNaN(r[t]); if(isFinite(n) && n>=0) out[t]=round(n); });
+    return out;
+  }
   function saveRates(v){ localStorage.setItem(RATEKEY, JSON.stringify(v)); }
-  function loadRH(){ try{ return JSON.parse(localStorage.getItem(RHKEY))||[]; }catch(e){ return []; } }
+  function loadRH(){ return cleanList(readJSON(RHKEY), cleanRate); }
   function saveRH(v){ localStorage.setItem(RHKEY, JSON.stringify(v)); }
+  // ids of deliveries deleted on this phone, so a later import does not quietly bring them back
+  function loadDeleted(){ var v=readJSON(DELKEY), out=[]; if(Array.isArray(v)) v.forEach(function(x){ if(validId(x)) out.push(String(x)); }); return out; }
+  function saveDeleted(v){ localStorage.setItem(DELKEY, JSON.stringify(v)); }
 
-  function currentRate(type){ var r=loadRates(); return (r[type]!=null && r[type]!=="")? r[type] : ""; }
+  // Price in force for a type on a date: the latest price change dated on or before it.
+  // A later-saved change wins over an earlier one with the same date. Before the first logged
+  // price, the earliest known price is used.
+  function rateOn(type, date, rh){
+    rh=rh||loadRH();
+    var best=null, first=null;
+    rh.forEach(function(h){
+      if(h.type!==type) return;
+      if(!first || h.date<first.date) first=h;
+      if(h.date<=date && (!best || h.date>=best.date)) best=h;
+    });
+    if(best) return best.rate;
+    if(first) return first.rate;
+    return loadRates()[type];
+  }
+  function currentRate(type){ return rateOn(type, todayISO()); }
+  // keep the simple "current price" record in step with the price history
+  function syncRates(){ saveRates({cow:currentRate("cow"), buffalo:currentRate("buffalo")}); }
+
+  function amount(e){ return Math.round((e.qty||0)*(e.rate||0)); }   // whole rupees per delivery; every total is a sum of these
+  function typeLabel(t){ return t==="cow"?"Cow":"Buffalo"; }
   function firstEntryDate(){ var l=load(); if(!l.length) return todayISO(); return l.map(function(e){return e.date;}).sort()[0]; }
   function inView(ds){ var p=ds.split("-"); return (+p[0])===view.y && (+p[1]-1)===view.m; }
   function fmtDate(ds){ var p=ds.split("-"); var d=new Date(+p[0],+p[1]-1,+p[2]);
@@ -245,13 +317,12 @@
   function monthName(mk){ var p=mk.split("-"); return MONTHS[+p[1]-1]+" "+p[0]; }
 
   function entryRow(e){
-    var amt=Math.round((e.qty||0)*(e.rate||0));
     return '<div class="entry">'+
       '<div class="pill '+e.type+'">'+(e.type==="cow"?"🐄":"🐃")+'</div>'+
-      '<div class="meta"><div class="t">'+e.qty+' L '+(e.type==="cow"?"Cow":"Buffalo")+'</div>'+
-      '<div class="s">@ ₹'+(e.rate||0)+'/L</div></div>'+
-      '<div class="amt">₹'+amt+'</div>'+
-      '<button class="del" data-id="'+e.id+'" aria-label="Delete">✕</button></div>';
+      '<div class="meta"><div class="t">'+e.qty+' L '+typeLabel(e.type)+'</div>'+
+      '<div class="s">@ ₹'+e.rate+'/L</div></div>'+
+      '<div class="amt">₹'+amount(e)+'</div>'+
+      '<button class="del" data-id="'+esc(e.id)+'" aria-label="Delete">✕</button></div>';
   }
   function groupByDate(list, host, emptyMsg){
     host.innerHTML="";
@@ -269,10 +340,10 @@
     document.getElementById("month-label").textContent=MONTHS[view.m]+" "+view.y;
     var me=list.filter(function(e){ return inView(e.date); });
     var cow=0,buf=0,cost=0;
-    me.forEach(function(e){ if(e.type==="cow")cow+=e.qty; else buf+=e.qty; cost+=(e.qty||0)*(e.rate||0); });
+    me.forEach(function(e){ if(e.type==="cow")cow+=e.qty; else buf+=e.qty; cost+=amount(e); });
     document.getElementById("sum-cow").textContent=round(cow);
     document.getElementById("sum-buffalo").textContent=round(buf);
-    document.getElementById("sum-cost").textContent="₹"+Math.round(cost);
+    document.getElementById("sum-cost").textContent="₹"+cost;
     document.getElementById("hist-count").textContent=me.length?"("+me.length+")":"";
     groupByDate(me, document.getElementById("history"), "No deliveries this month yet.<br>Add your first one above. 🥛");
   }
@@ -284,9 +355,14 @@
     else if(p==="30") setRange(addDaysISO(t,-29), t);
     else if(p==="month"){ var d=new Date(); setRange(d.getFullYear()+"-"+pad(d.getMonth()+1)+"-01", t); }
     else if(p==="all") setRange(firstEntryDate(), t);
+    activePreset=p;
     Array.prototype.forEach.call(document.querySelectorAll("#range-presets button"),function(b){
       b.classList.toggle("active", b.getAttribute("data-preset")===p);
     });
+  }
+  function clearPresetActive(){
+    activePreset=null;
+    Array.prototype.forEach.call(document.querySelectorAll("#range-presets button"),function(b){ b.classList.remove("active"); });
   }
 
   function renderLedger(){
@@ -296,14 +372,14 @@
     var list=load().filter(function(e){ return (!from||e.date>=from)&&(!to||e.date<=to); })
                    .sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
     var cow=0,buf=0,cowC=0,bufC=0;
-    list.forEach(function(e){ var amt=(e.qty||0)*(e.rate||0); if(e.type==="cow"){cow+=e.qty;cowC+=amt;}else{buf+=e.qty;bufC+=amt;} });
+    list.forEach(function(e){ var amt=amount(e); if(e.type==="cow"){cow+=e.qty;cowC+=amt;}else{buf+=e.qty;bufC+=amt;} });
     var total=cowC+bufC;
     document.getElementById("r-cow").textContent=round(cow);
     document.getElementById("r-buffalo").textContent=round(buf);
-    document.getElementById("r-cost").textContent="₹"+Math.round(total);
-    document.getElementById("brk-cow").textContent=round(cow)+" L · ₹"+Math.round(cowC);
-    document.getElementById("brk-buffalo").textContent=round(buf)+" L · ₹"+Math.round(bufC);
-    document.getElementById("brk-total").textContent="₹"+Math.round(total);
+    document.getElementById("r-cost").textContent="₹"+total;
+    document.getElementById("brk-cow").textContent=round(cow)+" L · ₹"+cowC;
+    document.getElementById("brk-buffalo").textContent=round(buf)+" L · ₹"+bufC;
+    document.getElementById("brk-total").textContent="₹"+total;
     document.getElementById("brk-days").textContent=(from&&to?daysBetween(from,to):0)+" days";
     document.getElementById("brk-txns").textContent=list.length+" deliveries";
     document.getElementById("range-label").textContent=(from&&to)?(fmtFull(from)+"  →  "+fmtFull(to)):"Pick a date range above";
@@ -312,26 +388,29 @@
     if(!list.length){ host.innerHTML='<div class="empty">No deliveries in this range.</div>'; return; }
     var byMonth={}; list.forEach(function(e){ (byMonth[monthKey(e.date)]=byMonth[monthKey(e.date)]||[]).push(e); });
     Object.keys(byMonth).sort().reverse().forEach(function(mk){
-      var ms=byMonth[mk], mc=0; ms.forEach(function(e){ mc+=(e.qty||0)*(e.rate||0); });
+      var ms=byMonth[mk], mc=0; ms.forEach(function(e){ mc+=amount(e); });
       var wrap=document.createElement("div");
-      wrap.innerHTML='<div class="monthhdr">'+monthName(mk)+' — ₹'+Math.round(mc)+'</div>';
+      wrap.innerHTML='<div class="monthhdr">'+monthName(mk)+' — ₹'+mc+'</div>';
       groupByDate(ms, (function(){ var d=document.createElement("div"); wrap.appendChild(d); return d; })(), "");
       host.appendChild(wrap);
     });
   }
 
   function renderPrices(){
-    var r=loadRates();
-    if(document.activeElement.id!=="rate-cow") document.getElementById("rate-cow").value=(r.cow!=null?r.cow:"");
-    if(document.activeElement.id!=="rate-buffalo") document.getElementById("rate-buffalo").value=(r.buffalo!=null?r.buffalo:"");
-    document.getElementById("now-cow").textContent=(r.cow!==""&&r.cow!=null)?("now ₹"+r.cow):"not set";
-    document.getElementById("now-buffalo").textContent=(r.buffalo!==""&&r.buffalo!=null)?("now ₹"+r.buffalo):"not set";
-    var rh=loadRH().slice().sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
+    var rh=loadRH(), today=todayISO();
+    var rc=rateOn("cow",today,rh), rb=rateOn("buffalo",today,rh);
+    if(document.activeElement.id!=="rate-cow") document.getElementById("rate-cow").value=rc;
+    if(document.activeElement.id!=="rate-buffalo") document.getElementById("rate-buffalo").value=rb;
+    document.getElementById("now-cow").textContent=(rc!=="")?("now ₹"+rc):"not set";
+    document.getElementById("now-buffalo").textContent=(rb!=="")?("now ₹"+rb):"not set";
+    var sorted=rh.map(function(h,i){ return {h:h,i:i}; })
+                 .sort(function(a,b){ return a.h.date<b.h.date?1:(a.h.date>b.h.date?-1:b.i-a.i); });
     var host=document.getElementById("ratehist"); host.innerHTML="";
-    if(!rh.length){ host.innerHTML='<div class="empty">No price changes logged yet.</div>'; return; }
-    rh.forEach(function(h){
-      var div=document.createElement("div"); div.className="histline";
-      div.innerHTML='<span>'+(h.type==="cow"?"🐄 Cow":"🐃 Buffalo")+' → <b>₹'+h.rate+'/L</b></span><span class="d">'+fmtFull(h.date)+'</span>';
+    if(!sorted.length){ host.innerHTML='<div class="empty">No price changes logged yet.</div>'; return; }
+    sorted.forEach(function(x){
+      var h=x.h, div=document.createElement("div"); div.className="histline";
+      div.innerHTML='<span>'+(h.type==="cow"?"🐄 Cow":"🐃 Buffalo")+' → <b>₹'+h.rate+'/L</b></span>'+
+        '<span class="d">'+(h.date>today?'<span class="up">from </span>':'')+fmtFull(h.date)+'</span>';
       host.appendChild(div);
     });
   }
@@ -341,64 +420,153 @@
   function addEntry(){
     var qtyEl=document.getElementById("qty"), rateEl=document.getElementById("rate"), dateEl=document.getElementById("date");
     var qty=parseFloat(qtyEl.value);
+    var date=validDate(dateEl.value)?dateEl.value:todayISO();
     var rate=parseFloat(rateEl.value);
-    if(isNaN(rate)) rate=parseFloat(currentRate(selectedType));
-    var date=dateEl.value||todayISO();
+    if(isNaN(rate)) rate=parseFloat(rateOn(selectedType, date));
     if(!(qty>0)){ qtyEl.focus(); qtyEl.style.borderColor="#dc2626"; return; }
     qtyEl.style.borderColor="";
     if(!(rate>=0)||isNaN(rate)) rate=0;
     var list=load();
     list.push({id:uid(), date:date, type:selectedType, qty:round(qty), rate:round(rate)});
     save(list);
-    qtyEl.value=""; renderAll(); setRateField();
+    qtyEl.value=""; rateTouched=false; renderAll(); setRateField();
   }
 
   function setType(t){
     selectedType=t;
     document.getElementById("btn-cow").classList.toggle("active", t==="cow");
     document.getElementById("btn-buffalo").classList.toggle("active", t==="buffalo");
-    setRateField();
+    rateTouched=false; setRateField();
   }
-  function setRateField(){ var c=currentRate(selectedType); document.getElementById("rate").value=(c!==""?c:""); }
+  // fill the rate box with the price in force on the date being entered
+  function setRateField(){
+    var d=document.getElementById("date").value;
+    document.getElementById("rate").value=rateOn(selectedType, validDate(d)?d:todayISO());
+  }
 
   function saveRateChange(){
-    var rc=document.getElementById("rate-cow").value, rb=document.getElementById("rate-buffalo").value;
-    var date=document.getElementById("rate-date").value||todayISO();
-    var rates=loadRates(), rh=loadRH(), changed=false;
-    if(rc!==""){ var nc=round(parseFloat(rc)); if(!isNaN(nc) && nc!==rates.cow){ rates.cow=nc; rh.push({id:uid(),date:date,type:"cow",rate:nc}); changed=true; } }
-    if(rb!==""){ var nb=round(parseFloat(rb)); if(!isNaN(nb) && nb!==rates.buffalo){ rates.buffalo=nb; rh.push({id:uid(),date:date,type:"buffalo",rate:nb}); changed=true; } }
-    saveRates(rates); if(changed) saveRH(rh);
-    var btn=document.getElementById("save-rate"); var old=btn.textContent;
+    var dv=document.getElementById("rate-date").value;
+    var date=validDate(dv)?dv:todayISO();
+    var rh=loadRH(), changed=false;
+    [["cow","rate-cow"],["buffalo","rate-buffalo"]].forEach(function(x){
+      var raw=document.getElementById(x[1]).value; if(raw==="") return;
+      var n=round(parseFloat(raw)); if(isNaN(n) || n<0) return;
+      if(n===rateOn(x[0], date, rh)) return;             // already the price on that date
+      rh.push({id:uid(), date:date, type:x[0], rate:n}); changed=true;
+    });
+    if(changed) saveRH(rh);
+    syncRates();
+    var btn=document.getElementById("save-rate"); var old="Save price change";
     btn.textContent=changed?"✓ Saved":"No change"; setTimeout(function(){ btn.textContent=old; },1200);
-    renderAll(); setRateField();
+    renderAll(); if(!rateTouched) setRateField();
   }
 
   function toCSV(from,to){
-    var list=load().filter(function(e){ return (!from||e.date>=from)&&(!to||e.date<=to); }).sort(function(a,b){ return a.date<b.date?-1:1; });
+    var list=load().filter(function(e){ return (!from||e.date>=from)&&(!to||e.date<=to); }).sort(function(a,b){ return a.date<b.date?-1:(a.date>b.date?1:0); });
     var rows=[["date","type","quantity_l","rate_per_l","amount_inr"]];
-    list.forEach(function(e){ rows.push([e.date,e.type,e.qty,e.rate,Math.round((e.qty||0)*(e.rate||0))]); });
+    list.forEach(function(e){ rows.push([e.date,e.type,e.qty,e.rate,amount(e)]); });
     return rows.map(function(r){ return r.join(","); }).join("\n");
   }
-  function toJSON(){ return JSON.stringify({entries:load(),rates:loadRates(),rateHistory:loadRH(),exportedAt:todayISO()},null,2); }
+  function toJSON(){ return JSON.stringify({entries:load(),rates:loadRates(),rateHistory:loadRH(),deleted:loadDeleted(),exportedAt:todayISO()},null,2); }
   function download(name, text, type){
     var blob=new Blob([text],{type:type}), url=URL.createObjectURL(blob);
     var a=document.createElement("a"); a.href=url; a.download=name; document.body.appendChild(a); a.click();
     setTimeout(function(){ URL.revokeObjectURL(url); a.remove(); },100);
   }
-  function importJSON(text){
+
+  // Merge a backup into this phone. Nothing is written until the whole file has been checked.
+  // `ask` is the yes/no prompt (window.confirm in the app).
+  function importJSON(text, ask){
+    ask=ask||function(m){ return window.confirm(m); };
     var data=JSON.parse(text);
     if(!data || !Array.isArray(data.entries)) throw new Error("bad file");
     var cur=load(), seen={}; cur.forEach(function(e){ seen[e.id]=true; });
-    data.entries.forEach(function(e){ if(e && e.id && !seen[e.id]){ cur.push(e); seen[e.id]=true; } });
-    save(cur);
-    if(data.rateHistory && Array.isArray(data.rateHistory)){
-      var rh=loadRH(), rseen={}; rh.forEach(function(h){ rseen[h.id]=true; });
-      data.rateHistory.forEach(function(h){ if(h && h.id && !rseen[h.id]){ rh.push(h); rseen[h.id]=true; } });
-      saveRH(rh);
+    var delSet={}; loadDeleted().forEach(function(id){ delSet[id]=true; });
+    var fresh=[], blocked=[], skipped=0;
+    data.entries.forEach(function(raw){
+      var e=cleanEntry(raw); if(!e){ skipped++; return; }
+      if(seen[e.id]) return; seen[e.id]=true;
+      if(delSet[e.id]) blocked.push(e); else fresh.push(e);
+    });
+    // deliveries in the file that were deleted on this phone
+    var restored=0;
+    if(blocked.length && ask(blocked.length+" "+(blocked.length===1?"delivery":"deliveries")+" in this file "+(blocked.length===1?"was":"were")+" deleted on this phone.\n\nOK = bring "+(blocked.length===1?"it":"them")+" back\nCancel = keep "+(blocked.length===1?"it":"them")+" deleted")){
+      blocked.forEach(function(e){ fresh.push(e); delete delSet[e.id]; }); restored=blocked.length;
     }
-    if(data.rates) saveRates(data.rates);
+    // deliveries on this phone that the file says were deleted elsewhere
+    var theirs={}; if(Array.isArray(data.deleted)) data.deleted.forEach(function(id){ if(validId(id)) theirs[String(id)]=true; });
+    var hit=cur.filter(function(e){ return theirs[e.id]; }), removed=0;
+    if(hit.length){
+      if(ask(hit.length+" "+(hit.length===1?"delivery":"deliveries")+" on this phone "+(hit.length===1?"is":"are")+" marked as deleted in this file.\n\nOK = delete "+(hit.length===1?"it":"them")+" here too\nCancel = keep "+(hit.length===1?"it":"them"))){
+        cur=cur.filter(function(e){ return !theirs[e.id]; }); removed=hit.length;
+      } else { hit.forEach(function(e){ delete theirs[e.id]; }); }
+    }
+    fresh.forEach(function(e){ delete theirs[e.id]; });
+    Object.keys(theirs).forEach(function(id){ delSet[id]=true; });
+    cur=cur.concat(fresh);
+
+    var rh=loadRH(), rseen={}; rh.forEach(function(h){ rseen[h.id]=true; });
+    if(Array.isArray(data.rateHistory)) data.rateHistory.forEach(function(raw){
+      var h=cleanRate(raw); if(h && !rseen[h.id]){ rh.push(h); rseen[h.id]=true; }
+    });
+    // The file's "current price" never overrides this phone's. It only fills a price that is
+    // not set here at all and has no history to work it out from.
+    var rates=loadRates();
+    if(data.rates && typeof data.rates==="object") ["cow","buffalo"].forEach(function(t){
+      var n=numOrNaN(data.rates[t]);
+      if(rates[t]==="" && isFinite(n) && n>=0) rates[t]=round(n);
+    });
+
+    save(cur); saveDeleted(Object.keys(delSet)); saveRH(rh); saveRates(rates); syncRates();
+    if(lastDeleted && seen[lastDeleted.id]) hideToast();
+    renderAll(); if(!rateTouched) setRateField();
+    return {total:cur.length, added:fresh.length, restored:restored, removed:removed, skipped:skipped};
+  }
+  function importSummary(r){
+    var s="Imported "+r.added+" new "+(r.added===1?"delivery":"deliveries")+".";
+    if(r.removed) s+="\n"+r.removed+" deleted to match the file.";
+    if(r.skipped) s+="\n"+r.skipped+" unreadable "+(r.skipped===1?"record was":"records were")+" skipped.";
+    return s+"\nTotal deliveries now: "+r.total;
+  }
+
+  // ---- delete with undo ----
+  function showToast(msg){
+    document.getElementById("toast-msg").textContent=msg;
+    document.getElementById("toast").classList.add("show");
+    clearTimeout(toastTimer); toastTimer=setTimeout(hideToast, 7000);
+  }
+  function hideToast(){ clearTimeout(toastTimer); lastDeleted=null; document.getElementById("toast").classList.remove("show"); }
+  function deleteEntry(id){
+    var gone=null, rest=load().filter(function(e){ if(e.id===id && !gone){ gone=e; return false; } return true; });
+    if(!gone) return;
+    save(rest);
+    var del=loadDeleted(); if(del.indexOf(id)===-1){ del.push(id); saveDeleted(del); }
+    lastDeleted=gone;
+    showToast("Deleted "+gone.qty+" L "+typeLabel(gone.type)+" · "+fmtDate(gone.date));
     renderAll();
-    return cur.length;
+  }
+  function undoDelete(){
+    var e=lastDeleted; if(!e) return;
+    var list=load(); if(!list.some(function(x){ return x.id===e.id; })){ list.push(e); save(list); }
+    saveDeleted(loadDeleted().filter(function(x){ return x!==e.id; }));
+    hideToast(); renderAll();
+  }
+
+  // ---- keep "today" current when the app is left open overnight ----
+  function refreshDay(){
+    var t=todayISO(); if(t===lastToday) return;
+    var prev=lastToday; lastToday=t;
+    ["date","rate-date"].forEach(function(id){
+      var el=document.getElementById(id);
+      // only move a date that was still on the old "today"; a date picked by hand is left alone
+      if(document.activeElement!==el && (el.value===prev || !el.value)) el.value=t;
+    });
+    var pp=prev.split("-");
+    if(view.y===+pp[0] && view.m===+pp[1]-1) view=thisMonth();
+    if(activePreset) applyPreset(activePreset);
+    if(!rateTouched) setRateField();
+    syncRates();                       // a price dated for today may have just come into force
+    renderAll();
   }
 
   function setTab(t){
@@ -418,6 +586,8 @@
   document.getElementById("btn-cow").addEventListener("click",function(){ setType("cow"); });
   document.getElementById("btn-buffalo").addEventListener("click",function(){ setType("buffalo"); });
   document.getElementById("add-btn").addEventListener("click", addEntry);
+  document.getElementById("rate").addEventListener("input",function(){ rateTouched=true; });
+  document.getElementById("date").addEventListener("change",function(){ if(!rateTouched) setRateField(); });
   document.getElementById("prev-month").addEventListener("click",function(){ view.m--; if(view.m<0){view.m=11;view.y--;} renderTrack(); });
   document.getElementById("next-month").addEventListener("click",function(){ view.m++; if(view.m>11){view.m=0;view.y++;} renderTrack(); });
   Array.prototype.forEach.call(document.querySelectorAll("#tab-track .quick button"),function(b){
@@ -431,7 +601,6 @@
   });
   document.getElementById("from-date").addEventListener("change",function(){ clearPresetActive(); renderLedger(); });
   document.getElementById("to-date").addEventListener("change",function(){ clearPresetActive(); renderLedger(); });
-  function clearPresetActive(){ Array.prototype.forEach.call(document.querySelectorAll("#range-presets button"),function(b){ b.classList.remove("active"); }); }
   document.getElementById("save-rate").addEventListener("click", saveRateChange);
   document.getElementById("exp-csv").addEventListener("click",function(){ download("milk-"+(rangeFrom||"all")+"_to_"+(rangeTo||"now")+".csv", toCSV(rangeFrom,rangeTo), "text/csv"); });
   document.getElementById("exp-json").addEventListener("click",function(){ download("milk-backup.json", toJSON(), "application/json"); });
@@ -439,15 +608,21 @@
   document.getElementById("imp-file").addEventListener("change",function(ev){
     var f=ev.target.files[0]; if(!f) return;
     var rd=new FileReader();
-    rd.onload=function(){ try{ var n=importJSON(rd.result); alert("Imported. Total transactions: "+n); }catch(e){ alert("Could not read that file."); } };
+    rd.onload=function(){
+      var res; try{ res=importJSON(rd.result); }catch(e){ alert("Could not read that file. Nothing was changed."); return; }
+      alert(importSummary(res));
+    };
     rd.readAsText(f); ev.target.value="";
   });
   document.addEventListener("click",function(ev){
     var btn=ev.target.closest(".del"); if(!btn) return;
-    var id=btn.getAttribute("data-id");
-    save(load().filter(function(e){ return e.id!==id; }));
-    renderAll();
+    deleteEntry(btn.getAttribute("data-id"));
   });
+  document.getElementById("toast-undo").addEventListener("click", undoDelete);
+  document.addEventListener("visibilitychange",function(){ if(!document.hidden) refreshDay(); });
+  window.addEventListener("focus", refreshDay);
+  window.addEventListener("pageshow", refreshDay);
+  setInterval(refreshDay, 30000);
 
   // init
   document.getElementById("date").value=todayISO();
@@ -456,7 +631,7 @@
   applyPreset("month");
   renderAll();
 
-  window.__milk={ load:load, save:save, loadRates:loadRates, loadRH:loadRH, toCSV:toCSV, toJSON:toJSON, importJSON:importJSON, applyPreset:applyPreset, setRange:setRange, addRaw:function(e){ var l=load(); l.push(e); save(l); renderAll(); }, reset:function(){ localStorage.removeItem(KEY); localStorage.removeItem(RHKEY); saveRates({cow:"",buffalo:""}); renderAll(); } };
+  window.__milk={ load:load, save:save, loadRates:loadRates, loadRH:loadRH, loadDeleted:loadDeleted, rateOn:rateOn, toCSV:toCSV, toJSON:toJSON, importJSON:importJSON, applyPreset:applyPreset, setRange:setRange, refreshDay:refreshDay, addRaw:function(e){ var l=load(); l.push(e); save(l); renderAll(); }, reset:function(){ localStorage.removeItem(KEY); localStorage.removeItem(RHKEY); localStorage.removeItem(DELKEY); saveRates({cow:"",buffalo:""}); hideToast(); renderAll(); setRateField(); } };
 })();
 
 if("serviceWorker" in navigator){
